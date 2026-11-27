@@ -1,5 +1,21 @@
 {
-  "app": "Loto Tahmin Merkezi",
-  "version": "1.0.0",
-  "files": []
+    "app":  "Loto Tahmin Merkezi",
+    "files":  [
+                  {
+                      "path":  "loto_uygulama.py",
+                      "url":  "https://raw.githubusercontent.com/ssinan62/loto-tahmin-merkezi-guncelleme/main/loto_uygulama.py",
+                      "sha256":  "e33e6116e18c4fb0a99a7699c9f5d71ac22ab4c8862b3e8a29c3cf6b92b96403"
+                  },
+                  {
+                      "path":  "loto_yeni_kupom_uret.py",
+                      "url":  "https://raw.githubusercontent.com/ssinan62/loto-tahmin-merkezi-guncelleme/main/loto_yeni_kupom_uret.py",
+                      "sha256":  "604810965e8147628f90cb4d3b80361f75a76ed195851b9f4212d790f488688f"
+                  },
+                  {
+                      "path":  "mandel_quantum_motor.py",
+                      "url":  "https://raw.githubusercontent.com/ssinan62/loto-tahmin-merkezi-guncelleme/main/mandel_quantum_motor.py",
+                      "sha256":  "d51dfb30ea20b0df756caf68a64dcfc4afca887e7bc516f3a049502ed8647cc2"
+                  }
+              ],
+    "version":  "1.0.1"
 }
