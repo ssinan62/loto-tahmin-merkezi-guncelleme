@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ ALLOWED = {
     "mandel_quantum_motor.py",
 }
 LOG = ROOT / "loto_guncelleme.log"
+STARTUP_TEST_SECONDS = 8
 
 
 def log(message):
@@ -39,11 +41,29 @@ def version_tuple(value):
 
 def fetch(url, timeout=25):
     request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "LotoTahminMerkezi-Updater/1.0"}
+        url, headers={"User-Agent": "LotoTahminMerkezi-Updater/1.1"}
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read()
+
+
+def rollback(backup_root, names, old_version):
+    errors = []
+    for name in reversed(names):
+        try:
+            shutil.copy2(backup_root / name, ROOT / name)
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    try:
+        if old_version is None:
+            VERSION_FILE.unlink(missing_ok=True)
+        else:
+            VERSION_FILE.write_text(old_version, encoding="utf-8")
+    except Exception as exc:
+        errors.append(f".loto_version: {exc}")
+    if errors:
+        raise RuntimeError("Geri alma tam tamamlanamadi: " + "; ".join(errors))
+    log("Guncelleme geri alindi; onceki dosyalar geri yuklendi.")
 
 
 def install_updates():
@@ -53,11 +73,11 @@ def install_updates():
 
     if version_tuple(remote_version) <= version_tuple(current_version):
         log(f"Guncelleme yok. Surum: {current_version}")
-        return
+        return None
 
     files = manifest.get("files", [])
     if not isinstance(files, list) or not files:
-        raise ValueError("Yeni surum bildirildi ancak guncellenecek dosya listesi bos.")
+        raise ValueError("Guncellenecek dosya listesi bos.")
 
     with tempfile.TemporaryDirectory(prefix="loto_update_") as temp_name:
         temp = Path(temp_name)
@@ -66,16 +86,15 @@ def install_updates():
             name = item.get("path")
             url = item.get("url")
             expected = str(item.get("sha256", "")).lower()
-            if name not in ALLOWED:
-                raise ValueError(f"Izin verilmeyen dosya: {name}")
+            if name not in ALLOWED or name in staged:
+                raise ValueError(f"Izin verilmeyen veya tekrar eden dosya: {name}")
             parsed = urlparse(url or "")
             if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com":
                 raise ValueError(f"Guvenilmeyen indirme adresi: {url}")
             if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
                 raise ValueError(f"SHA-256 degeri gecersiz: {name}")
             data = fetch(url)
-            actual = hashlib.sha256(data).hexdigest()
-            if actual != expected:
+            if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError(f"SHA-256 dogrulamasi basarisiz: {name}")
             if not data:
                 raise ValueError(f"Dosya bos: {name}")
@@ -84,12 +103,16 @@ def install_updates():
             staged[name] = data
 
         backup_root = ROOT / "Guncelleme_Yedekleri" / datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_root.mkdir(parents=True, exist_ok=True)
+        backup_root.mkdir(parents=True, exist_ok=False)
         for name in staged:
             target = ROOT / name
             if not target.is_file():
                 raise FileNotFoundError(f"Mevcut dosya bulunamadi: {name}")
             shutil.copy2(target, backup_root / name)
+
+        old_version = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else None
+        if old_version is not None:
+            (backup_root / ".loto_version").write_text(old_version, encoding="utf-8")
 
         replaced = []
         try:
@@ -104,22 +127,15 @@ def install_updates():
             version_temp.write_text(remote_version, encoding="utf-8")
             os.replace(version_temp, VERSION_FILE)
         except Exception:
-            for name in reversed(replaced):
-                shutil.copy2(backup_root / name, ROOT / name)
+            rollback(backup_root, replaced, old_version)
             raise
 
-    log(f"Guncelleme basarili: {current_version} -> {remote_version}")
-    print(f"Loto Tahmin Merkezi {remote_version} surumune guncellendi.")
+    log(f"Guncelleme dosyalari kuruldu: {current_version} -> {remote_version}; yedek: {backup_root}")
+    print(f"Loto Tahmin Merkezi {remote_version} dosyalari kuruldu; acilis testi bekleniyor.")
+    return {"backup": backup_root, "files": list(staged), "old_version": old_version, "new_version": remote_version}
 
 
-def main():
-    try:
-        install_updates()
-    except Exception as exc:
-        log(f"Guncelleme yapilamadi; mevcut surumle devam ediliyor: {exc}")
-        print(f"Guncelleme kontrolu tamamlanamadi: {exc}")
-        print("Mevcut uygulama acilmaya devam edecek.")
-
+def launch_app(update_info=None):
     if not APP.is_file():
         log("Ana uygulama dosyasi bulunamadi.")
         print("HATA: loto_uygulama.py bulunamadi.")
@@ -127,12 +143,42 @@ def main():
         return 1
 
     try:
-        return subprocess.call([sys.executable, str(APP)], cwd=str(ROOT))
+        process = subprocess.Popen([sys.executable, str(APP)], cwd=str(ROOT))
+        if update_info:
+            time.sleep(STARTUP_TEST_SECONDS)
+            code = process.poll()
+            if code is not None:
+                log(f"Yeni surum acilis testini gecemedi; cikis kodu: {code}")
+                rollback(update_info["backup"], update_info["files"], update_info["old_version"])
+                print("Yeni surum acilamadi. Onceki surum geri yuklendi.")
+                old_process = subprocess.Popen([sys.executable, str(APP)], cwd=str(ROOT))
+                return old_process.wait()
+            log(f"Yeni surum acilis testi basarili: {update_info['new_version']}")
+            print("Acilis testi basarili. Guncelleme tamamlandi.")
+        return process.wait()
     except Exception as exc:
-        log(f"Uygulama baslatma hatasi: {exc}")
+        log(f"Uygulama baslatma/test hatasi: {exc}")
+        if update_info:
+            try:
+                rollback(update_info["backup"], update_info["files"], update_info["old_version"])
+                print("Acilis hatasi nedeniyle onceki surum geri yuklendi.")
+                return subprocess.call([sys.executable, str(APP)], cwd=str(ROOT))
+            except Exception as rollback_exc:
+                log(f"GERI ALMA HATASI: {rollback_exc}")
         print(f"Uygulama baslatilamadi: {exc}")
         input("Kapatmak icin Enter...")
         return 1
+
+
+def main():
+    update_info = None
+    try:
+        update_info = install_updates()
+    except Exception as exc:
+        log(f"Guncelleme yapilamadi; mevcut surumle devam ediliyor: {exc}")
+        print(f"Guncelleme kontrolu tamamlanamadi: {exc}")
+        print("Mevcut uygulama acilmaya devam edecek.")
+    return launch_app(update_info)
 
 
 if __name__ == "__main__":
